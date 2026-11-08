@@ -1,0 +1,111 @@
+import cv2
+import mediapipe as mp
+import time
+import math
+from mediapipe.tasks import python as mp_python
+from mediapipe.tasks.python import vision
+from collections import deque
+
+# --- Setup: build options, then create the landmarker ---
+options = vision.HandLandmarkerOptions(
+    # The model file you downloaded in Stage 1 (path is relative to where you run from)
+    base_options=mp_python.BaseOptions(model_asset_path="models/hand_landmarker.task"),
+    # VIDEO = webcam frames with increasing timestamps, so it can track between frames
+    running_mode=vision.RunningMode.VIDEO,
+    num_hands=2,
+)
+landmarker = vision.HandLandmarker.create_from_options(options)
+
+cap = cv2.VideoCapture(1, cv2.CAP_MSMF) 
+start = time.monotonic()  # monotonic never jumps backwards, unlike the system clock
+hand_connections = [
+    (0, 1), (1, 2), (2, 3), (3, 4),
+    (0, 5), (5, 6), (6, 7), (7, 8),
+    (0, 9), (9, 10), (10, 11), (11, 12),
+    (0, 13), (13, 14), (14, 15), (15, 16),
+    (0, 17), (17, 18), (18, 19), (19, 20)   
+]
+def dist(p1, p2):
+    return math.hypot(p2.x - p1.x, p2.y - p1.y)
+def is_finger_extended(hand, tip, pip):
+    wrist = hand[0]
+    return dist(hand[tip],wrist)> dist(hand[pip],wrist)
+def is_thumb_extended(hand):
+    return dist(hand[4],hand[17])> dist(hand[3],hand[17])
+def count_extended_fingers(hand):
+    return [
+        is_thumb_extended(hand),
+        is_finger_extended(hand, 8, 6),
+        is_finger_extended(hand, 12, 10),
+        is_finger_extended(hand, 16, 14),
+        is_finger_extended(hand, 20, 18)
+    ]
+Gestures = {
+    "Fist": (None, 0, 0, 0, 0),
+    "One": (None, 1, 0, 0, 0),
+    "Two": (None, 1, 1, 0, 0),
+    "Three": (None, 1, 1, 1, 0),
+    "Four": (None, 1, 1, 1, 1),
+    "Five": (1, 1, 1, 1, 1),
+    "Rock": (None, 1, 0, 0, 1),
+}
+def recognize(fingers):
+    for name, pattern in Gestures.items():
+        if all (want is None or bool(want) == state
+                for want, state in zip(pattern, fingers)):
+            return name
+        return "Unknown"
+history = deque(maxlen=5)
+
+
+
+while True:
+    success, img = cap.read()
+    if not success:           # camera failed: stop instead of crashing on a None image
+        break
+    img = cv2.flip(img, 1)      # mirror image, so it feels like a mirror
+
+    imageRGB = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)   # OpenCV is BGR, MediaPipe wants RGB
+
+    # --- Detect ---
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=imageRGB)
+    timestamp_ms = int((time.monotonic() - start) * 1000)   # seconds -> milliseconds
+    result = landmarker.detect_for_video(mp_image, timestamp_ms)
+    h,w =img.shape[:2]
+    for hand_landmarks in result.hand_landmarks:
+        points = []
+        for i in range(21):
+            x = int(hand_landmarks[i].x * w)
+            y = int(hand_landmarks[i].y * h)
+            points.append((x, y))
+            cv2.circle(img, (x, y), 5, (0, 255, 0), -1)
+        for a, b in hand_connections:
+            cv2.line(img, points[a], points[b], (0, 255, 0), 2)
+   
+    for hand_number, handedness in enumerate(result.handedness):
+        print(f"Hand {hand_number} is {handedness[0].category_name} with score {handedness[0].score:.2f}")    
+        fingers = count_extended_fingers(hand_landmarks)
+        count = sum(fingers)
+        name = recognize(fingers)
+
+        cv2.putText(img, f"Fingers: {sum(fingers)}", (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2) 
+
+    if result.hand_landmarks:
+        current = recognize(count_extended_fingers(result.hand_landmarks[0]))
+        history.append(current)
+    else:
+        current = "None"
+        history.clear()
+    if current and len(history)>0:
+        confidence = history.count(current) / len(history)
+        cv2.putText(img, f"Gesture: {current} ({confidence:.0%})", (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2)        
+    # --- Results: result.hand_landmarks is a list with one entry per detected hand ---
+    print(len(result.hand_landmarks))
+    
+    cv2.imshow("Image", img)
+    if cv2.waitKey(1) & 0xFF == ord("q"):   # press Q in the video window to quit
+        break
+
+landmarker.close()
+cap.release()
+cv2.destroyAllWindows()
