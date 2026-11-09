@@ -17,6 +17,8 @@ options = vision.HandLandmarkerOptions(
 landmarker = vision.HandLandmarker.create_from_options(options)
 
 cap = cv2.VideoCapture(1, cv2.CAP_MSMF) 
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 start = time.monotonic()  # monotonic never jumps backwards, unlike the system clock
 hand_connections = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -25,13 +27,14 @@ hand_connections = [
     (0, 13), (13, 14), (14, 15), (15, 16),
     (0, 17), (17, 18), (18, 19), (19, 20)   
 ]
+Extend_Ratio = 1.05
 def dist(p1, p2):
     return math.hypot(p2.x - p1.x, p2.y - p1.y)
 def is_finger_extended(hand, tip, pip):
     wrist = hand[0]
-    return dist(hand[tip],wrist)> dist(hand[pip],wrist)
+    return dist(hand[tip],wrist)> dist(hand[pip],wrist) * Extend_Ratio
 def is_thumb_extended(hand):
-    return dist(hand[4],hand[17])> dist(hand[3],hand[17])
+    return dist(hand[4],hand[17])> dist(hand[3],hand[17]) * 1.
 def count_extended_fingers(hand):
     return [
         is_thumb_extended(hand),
@@ -48,17 +51,27 @@ Gestures = {
     "Four": (None, 1, 1, 1, 1),
     "Five": (1, 1, 1, 1, 1),
     "Rock": (None, 1, 0, 0, 1),
+    "Middle Finger": (None, 0, 1, 0, 0),
 }
 def recognize(fingers):
+    best_name ="Unknown"
+    best_specificity = -1
     for name, pattern in Gestures.items():
-        if all (want is None or bool(want) == state
-                for want, state in zip(pattern, fingers)):
-            return name
-        return "Unknown"
+        matches = all (want is None or bool(want) == state
+                for want, state in zip(pattern, fingers))
+        if matches:
+            specificity = sum(1 for want in pattern if want is not None)
+            if specificity > best_specificity:
+                best_name = name
+                best_specificity = specificity
+    return best_name
+    # for name, pattern in Gestures.items():
+    #     if all (want is None or bool(want) == state
+    #         for want, state in zip(pattern, fingers)):
+    #            return name
+    #     return "Unknown"
 history = deque(maxlen=5)
-
-
-
+prev_time = time.monotonic()
 while True:
     success, img = cap.read()
     if not success:           # camera failed: stop instead of crashing on a None image
@@ -87,7 +100,9 @@ while True:
         fingers = count_extended_fingers(hand_landmarks)
         count = sum(fingers)
         name = recognize(fingers)
-
+        labels = ["T", "I", "M", "R", "P"]
+        text = " ".join(f"{l} = {int(f)}" for l, f in zip (labels, fingers))
+        cv2.putText(img, text, (10, 130), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
         cv2.putText(img, f"Fingers: {sum(fingers)}", (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2) 
 
     if result.hand_landmarks:
@@ -100,8 +115,11 @@ while True:
         confidence = history.count(current) / len(history)
         cv2.putText(img, f"Gesture: {current} ({confidence:.0%})", (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2)        
     # --- Results: result.hand_landmarks is a list with one entry per detected hand ---
-    print(len(result.hand_landmarks))
-    
+
+    t_now = time.monotonic()
+    fps = 1 / max(t_now - prev_time , 1e-6)
+    prev_time = t_now
+    cv2.putText(img, f"FPS: {fps:.0f}", (10, 170), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2)
     cv2.imshow("Image", img)
     if cv2.waitKey(1) & 0xFF == ord("q"):   # press Q in the video window to quit
         break
