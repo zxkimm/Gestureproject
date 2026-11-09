@@ -13,6 +13,9 @@ options = vision.HandLandmarkerOptions(
     # VIDEO = webcam frames with increasing timestamps, so it can track between frames
     running_mode=vision.RunningMode.VIDEO,
     num_hands=2,
+    min_hand_detection_confidence=0.4,
+    min_hand_presence_confidence=0.4,
+    min_tracking_confidence=0.4
 )
 landmarker = vision.HandLandmarker.create_from_options(options)
 
@@ -65,13 +68,22 @@ def recognize(fingers):
                 best_name = name
                 best_specificity = specificity
     return best_name
-    # for name, pattern in Gestures.items():
-    #     if all (want is None or bool(want) == state
-    #         for want, state in zip(pattern, fingers)):
-    #            return name
-    #     return "Unknown"
-history = deque(maxlen=5)
+   
+history = deque(maxlen=15)#remember the last 15 frames of recognized gestures, to smooth out recognition
 prev_time = time.monotonic()
+
+#Authorisation part
+AUTHORIZED = {"Five"}
+HOLD_SECONDS = 1.0
+COOLDOWN_SECONDS = 3.0
+RESULT_SECONDS = 3.0
+
+candidate = None
+candidate_since = 0.0
+cooldown_until = 0.0
+status = "Waiting for gesture"
+status_until = 0.0
+armed = True
 while True:
     success, img = cap.read()
     if not success:           # camera failed: stop instead of crashing on a None image
@@ -96,10 +108,7 @@ while True:
             cv2.line(img, points[a], points[b], (0, 255, 0), 2)
    
     for hand_number, handedness in enumerate(result.handedness):
-        print(f"Hand {hand_number} is {handedness[0].category_name} with score {handedness[0].score:.2f}")    
-        fingers = count_extended_fingers(hand_landmarks)
-        count = sum(fingers)
-        name = recognize(fingers)
+        fingers = count_extended_fingers(result.hand_landmarks[hand_number])
         labels = ["T", "I", "M", "R", "P"]
         text = " ".join(f"{l} = {int(f)}" for l, f in zip (labels, fingers))
         cv2.putText(img, text, (10, 130), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
@@ -109,7 +118,7 @@ while True:
         current = recognize(count_extended_fingers(result.hand_landmarks[0]))
         history.append(current)
     else:
-        current = "None"
+        current = None
         history.clear()
     if current and len(history)>0:
         confidence = history.count(current) / len(history)
@@ -120,6 +129,32 @@ while True:
     fps = 1 / max(t_now - prev_time , 1e-6)
     prev_time = t_now
     cv2.putText(img, f"FPS: {fps:.0f}", (10, 170), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2)
+
+    if not result.hand_landmarks:
+        cv2.putText(img, "No hands detected", (10, 250), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
+
+
+    now = time.monotonic()
+    if current is None:
+        candidate = None
+        armed = True
+    elif current == "Unknown":
+        candidate = None
+    else:
+        if current != candidate:
+            candidate = current
+            candidate_since = now
+        held = now - candidate_since
+        if armed and now >= cooldown_until and held >= HOLD_SECONDS:
+            status = "Access Granted" if candidate in AUTHORIZED else "Access Denied"
+            status_until = now + RESULT_SECONDS
+            cooldown_until = now + COOLDOWN_SECONDS
+            armed = False
+            candidate = None
+    if now >= status_until:
+        status = "Locked"
+    colour = {"Locked": (0, 0, 255), "Access Granted": (0, 255, 0), "Access Denied": (0, 255, 255)}[status]
+    cv2.putText(img, status, (10, 210), cv2.FONT_HERSHEY_SIMPLEX, 1.2, colour, 3)
     cv2.imshow("Image", img)
     if cv2.waitKey(1) & 0xFF == ord("q"):   # press Q in the video window to quit
         break
