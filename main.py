@@ -1,4 +1,6 @@
 import cv2
+import time
+import serial
 import mediapipe as mp
 import time
 import math
@@ -84,6 +86,34 @@ cooldown_until = 0.0
 status = "Waiting for gesture"
 status_until = 0.0
 armed = True
+Port = "COM3"
+Baud = 115200
+esp = None
+
+def open_esp():
+    global esp
+    try:
+        esp = serial.Serial(Port, Baud, timeout=0.2)
+        time.sleep(2) 
+        esp.reset_input_buffer()
+        print(f"Connected to ESP on {Port} at {Baud} baud.")
+    except serial.SerialException as e:
+         esp = None 
+         print(f"Failed to connect to ESP: {e}")
+
+def send_to_esp(cmd):
+    global esp
+    if esp is  None:
+        return False
+    try:
+        esp.write((cmd+ "\n").encode())
+        return True
+    except serial.SerialException:
+        esp = None
+        print("Lost connection to ESP.")
+        return False
+open_esp()
+
 while True:
     success, img = cap.read()
     if not success:           # camera failed: stop instead of crashing on a None image
@@ -147,10 +177,12 @@ while True:
         held = now - candidate_since
         if armed and now >= cooldown_until and held >= HOLD_SECONDS:
             status = "Access Granted" if candidate in AUTHORIZED else "Access Denied"
+            send_to_esp("OK" if status == "Access Granted" else "Deny")
             status_until = now + RESULT_SECONDS
             cooldown_until = now + COOLDOWN_SECONDS
             armed = False
             candidate = None
+    
     if now >= status_until:
         status = "Locked"
     colour = {"Locked": (0, 0, 255), "Access Granted": (0, 255, 0), "Access Denied": (0, 255, 255)}[status]
@@ -160,5 +192,7 @@ while True:
         break
 
 landmarker.close()
+if esp is not None:
+    esp.close()
 cap.release()
 cv2.destroyAllWindows()
